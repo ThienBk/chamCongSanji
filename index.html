@@ -22,7 +22,6 @@ button{font:inherit;color:inherit;cursor:pointer;border:1px solid var(--line);ba
 button:hover{border-color:var(--muted)}
 :focus-visible{outline:2px solid var(--today);outline-offset:2px}
 
-/* ---------- Thanh tháng (dính trên cùng) ---------- */
 header{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
   padding:calc(8px + env(safe-area-inset-top,0)) 12px 8px}
 .bar{max-width:1100px;margin:0 auto;display:flex;align-items:center;gap:8px}
@@ -33,9 +32,9 @@ h1{font-size:19px;margin:0;font-weight:700;flex:1}
 .nav .title{min-width:112px;text-align:center;font-weight:700;font-size:16px}
 
 .wrap{max-width:1100px;margin:0 auto;padding:14px 12px 40px}
-.status{font-size:12.5px;color:var(--muted);margin:0 0 10px}
+.status{font-size:12.5px;color:var(--muted);margin:0 0 10px;min-height:19px}
+.status.err{color:var(--off);font-weight:600}
 
-/* ---------- Thẻ tổng hợp ---------- */
 .people{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:14px}
 .person{background:var(--surface);border:1px solid var(--line);border-top:4px solid var(--c);border-radius:12px;padding:12px}
 .person .name{font-weight:700;font-size:16px}
@@ -45,7 +44,6 @@ h1{font-size:19px;margin:0;font-weight:700;flex:1}
 .person .offs b{color:var(--off)}
 .person .none{color:var(--muted)}
 
-/* ---------- Lịch (máy tính: lưới 7 cột) ---------- */
 .cal{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px}
 .grid{display:grid;grid-template-columns:repeat(7,1fr);gap:6px}
 .dow{font-size:13px;color:var(--muted);text-align:center;padding:4px 0;font-weight:600}
@@ -65,13 +63,10 @@ h1{font-size:19px;margin:0;font-weight:700;flex:1}
 .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:13px;color:var(--muted);margin-top:12px}
 .legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px}
 
-/* ---------- Máy tính bảng nhỏ ---------- */
 @media(max-width:900px){
   .day{min-height:104px}
   .chip{font-size:11.5px}
 }
-
-/* ---------- Điện thoại: đổi sang dạng danh sách theo ngày ---------- */
 @media(max-width:640px){
   header{padding-left:10px;padding-right:10px}
   h1{display:none}
@@ -79,14 +74,12 @@ h1{font-size:19px;margin:0;font-weight:700;flex:1}
   .nav{width:100%;justify-content:space-between}
   .nav .title{flex:1;min-width:0}
   .wrap{padding:10px 10px 32px}
-
   .people{gap:6px}
   .person{padding:9px 8px;border-radius:10px}
   .person .name{font-size:14px}
   .person .big{font-size:26px;margin-top:2px}
   .person .big small{display:block;font-size:11.5px;margin-top:1px}
   .person .offs{font-size:12px;margin-top:6px}
-
   .cal{padding:6px;border-radius:12px}
   .dow{display:none}
   .grid{display:flex;flex-direction:column;gap:6px}
@@ -123,7 +116,7 @@ h1{font-size:19px;margin:0;font-weight:700;flex:1}
 </header>
 
 <div class="wrap">
-  <p class="status" id="status">Dữ liệu đang lưu tạm trong trình duyệt. Bước sau sẽ nối với Google Sheet.</p>
+  <p class="status" id="status" role="status">Đang tải dữ liệu...</p>
   <div class="people" id="people"></div>
   <section class="cal">
     <div class="grid" id="dowRow"></div>
@@ -136,13 +129,17 @@ h1{font-size:19px;margin:0;font-weight:700;flex:1}
 </div>
 
 <script>
+/* >>> DÁN ĐỊA CHỈ WEB APP (kết thúc bằng /exec) VÀO ĐÂY <<< */
+var API_URL = 'https://script.google.com/macros/s/AKfycbwtXVNRYluDjHCUetKZ2FsBKHBH8xpsAC8MRARE6Bxo4llzpibqhYbWoG7giPSWmTvkxQ/exec';
+
 var PEOPLE = ['A Phúc', 'Hiển', 'Thiện'];
 var COLORS = ['var(--p0)', 'var(--p1)', 'var(--p2)'];
 var DOW = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
 var now = new Date();
 var view = { y: now.getFullYear(), m: now.getMonth() };
-var offs = {};            // { 'YYYY-MM-DD': ['Hiển', ...] }
-var firstLoad = true;
+var offs = {};          // { 'YYYY-MM-DD': ['Hiển', ...] }
+var queue = [];         // hàng đợi thao tác gửi lên Sheet
+var busy = false;
 
 function $(id) { return document.getElementById(id); }
 function pad(n) { return (n < 10 ? '0' : '') + n; }
@@ -150,28 +147,75 @@ function keyOf(y, m, d) { return y + '-' + pad(m + 1) + '-' + pad(d); }
 function monthKey() { return view.y + '-' + pad(view.m + 1); }
 function daysInMonth() { return new Date(view.y, view.m + 1, 0).getDate(); }
 function dowIdx(y, m, d) { return (new Date(y, m, d).getDay() + 6) % 7; }
+function setStatus(t, isErr) { var s = $('status'); s.textContent = t; s.className = 'status' + (isErr ? ' err' : ''); }
 function isOff(k, p) { return (offs[k] || []).indexOf(p) >= 0; }
+function errText(err) { return err && err.message ? err.message : String(err); }
 
-/* ===== Lưu trữ tạm (bước sau sẽ thay bằng Google Sheet) ===== */
-var memory = {};
-function loadMonthData() {
-  var raw = null;
-  try { raw = localStorage.getItem('cc_' + monthKey()); } catch (e) { raw = memory[monthKey()] || null; }
-  try { offs = raw ? JSON.parse(raw) : {}; } catch (e) { offs = {}; }
+/* ===== Gọi Google Apps Script ===== */
+function api(params) {
+  if (API_URL.indexOf('script.google.com') < 0) {
+    return Promise.reject(new Error('Chưa dán địa chỉ Web App vào biến API_URL trong index.html.'));
+  }
+  var url = API_URL + (API_URL.indexOf('?') < 0 ? '?' : '&') + new URLSearchParams(params).toString();
+  return fetch(url)
+    .then(function (r) { return r.json(); })
+    .then(function (j) {
+      if (!j.ok) throw new Error(j.error || 'Lỗi không rõ');
+      return j.offs;
+    });
 }
-function saveMonthData() {
-  var s = JSON.stringify(offs);
-  memory[monthKey()] = s;
-  try { localStorage.setItem('cc_' + monthKey(), s); } catch (e) {}
+
+function applyServer(list) {
+  var o = {};
+  list.forEach(function (x) { (o[x.date] = o[x.date] || []).push(x.person); });
+  offs = o;
+  render(false);
 }
 
 function toggle(k, p) {
   var list = offs[k] || [];
   var i = list.indexOf(p);
-  if (i < 0) list.push(p); else list.splice(i, 1);
+  var off = i < 0;
+  if (off) list.push(p); else list.splice(i, 1);
   if (list.length) offs[k] = list; else delete offs[k];
-  saveMonthData();
   render(false);
+  queue.push({ month: monthKey(), date: k, person: p, off: off });
+  setStatus('Đang lưu vào Google Sheet...');
+  pump();
+}
+
+function pump() {
+  if (busy) return;
+  var job = queue.shift();
+  if (!job) return;
+  busy = true;
+  api({ action: 'set', month: job.month, date: job.date, person: job.person, off: job.off ? '1' : '0' })
+    .then(function (list) {
+      busy = false;
+      if (queue.length) { pump(); return; }
+      if (job.month === monthKey()) applyServer(list);
+      setStatus('Đã lưu vào Google Sheet.');
+    })
+    .catch(function (err) {
+      busy = false;
+      queue = [];
+      setStatus('Lỗi khi lưu: ' + errText(err) + ' (thay đổi vừa bấm chưa được ghi vào Sheet)', true);
+      loadMonth(true);
+    });
+}
+
+function loadMonth(silent) {
+  var m = monthKey();
+  if (!silent) setStatus('Đang tải dữ liệu...');
+  api({ action: 'get', month: m })
+    .then(function (list) {
+      if (m !== monthKey() || busy || queue.length) return;
+      applyServer(list);
+      if (!silent) setStatus('');
+    })
+    .catch(function (err) {
+      if (!silent) setStatus('Không tải được: ' + errText(err), true);
+    });
 }
 
 function summary() {
@@ -233,7 +277,6 @@ function render(scrollToToday) {
       if (k === todayKey) todayEl = cell;
     })(d);
   }
-  // Trên điện thoại: lần đầu mở trang thì cuộn tới ngày hôm nay
   if (scrollToToday && todayEl && window.matchMedia('(max-width:640px)').matches) {
     setTimeout(function () { todayEl.scrollIntoView({ block: 'center' }); }, 50);
   }
@@ -243,8 +286,9 @@ function go(dm) {
   view.m += dm;
   if (view.m < 0) { view.m = 11; view.y--; }
   if (view.m > 11) { view.m = 0; view.y++; }
-  loadMonthData();
+  offs = {};
   render(false);
+  loadMonth(false);
   window.scrollTo(0, 0);
 }
 
@@ -253,11 +297,13 @@ $('prev').onclick = function () { go(-1); };
 $('next').onclick = function () { go(1); };
 $('todayBtn').onclick = function () {
   view = { y: now.getFullYear(), m: now.getMonth() };
-  loadMonthData();
+  offs = {};
   render(true);
+  loadMonth(false);
 };
-loadMonthData();
 render(true);
+loadMonth(false);
+setInterval(function () { loadMonth(true); }, 30000);   // tự cập nhật khi người khác chấm
 </script>
 </body>
 </html>
